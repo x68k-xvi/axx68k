@@ -191,9 +191,12 @@ private:
 
 //2HD の XDF / DIM / D88、SASI の HDF、SCSI の HDS を作る (形式は拡張子)。同じ名前があれば Exists。
 //systemDisk を指定すると、起動コードと HUMAN.SYS、COMMAND.X を複製する。
-//allFiles なら起動ディスクの全ファイルを複製する。hddMB は HDF (10 / 20 / 40) と HDS (40 / 100 / 200 / 500 / 1024 / 2048) の容量。
+//allFiles なら起動ディスクの全ファイルを複製する。hddMB は HDD の容量で、HDF は 10 - 40、HDS は 10 - 4096。
 //HDD の起動コードは、起動ディスクの BIN\FORMAT.X から取り出す。
-//copyFiles が false の場合、HDS は起動コードとドライバだけを書き、ファイルは複製しない
+//HDS は、起動ディスクを指定すると起動コードと SCSI ドライバを書く (copyFiles が false ならそれだけ)。
+//指定しない HDS は、FORMAT.X で初期化してから使う
+const int HDF_MIN_MB = 10, HDF_MAX_MB = 40;
+const int HDS_MIN_MB = 10, HDS_MAX_MB = 4096;
 Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles,
 				   int hddMB = 20, bool copyFiles = true);
 

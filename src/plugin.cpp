@@ -156,7 +156,7 @@ int read_entry(const wchar_t *src, size_t pos, std::vector<uint8_t> &data, std::
 
 const wchar_t *INFO[] = {
 	L"00AM",
-	L"X68000 disk image plug-in 0.6",
+	L"X68000 disk image plug-in 0.7",
 	L"*.xdf;*.hdf;*.hds;*.dim;*.d88",
 	L"X68000 ディスクイメージ"
 };

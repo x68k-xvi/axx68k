@@ -104,6 +104,8 @@ int wmain(int argc, wchar_t **argv)
 		Result r = x68k::createImage(image, sys, all, mb, files);
 		if(r!=Result::Ok) return fail(image, r);
 		wprintf(L"作成しました: %ls\n", image);
+		if(!sys && wcslen(image)>4 && _wcsicmp(image + wcslen(image) - 4, L".hds")==0)
+			wprintf(L"SCSI ドライバが無いので、X68000 では FORMAT.X で初期化してから使ってください\n");
 		return 0;
 	}
 

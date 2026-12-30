@@ -114,6 +114,20 @@ static const SasiDisk SASI_DISKS[] = {
 };
 static const uint32_t REC        = 256;
 static const uint32_t PART_START = 33;		//パーティションの先頭 (レコード)
+static const uint32_t CYLINDER   = 132;		//1シリンダのレコード数 (4ヘッド x 33)
+
+//10 / 20 / 40MB は定義のとおり。その他の容量は、シリンダ単位の大きさを計算する
+static SasiDisk sasi_disk(int mb)
+{
+	for(const SasiDisk &d : SASI_DISKS)
+		if(d.mb==mb) return d;
+	SasiDisk d;
+	d.mb         = mb;
+	d.records    = (uint32_t)mb * 40788 / 10 / CYLINDER * CYLINDER;
+	d.maxRecords = SASI_DISKS[(mb<10)? 0 : (mb<20)? 1 : 2].maxRecords;
+	d.sectors    = (uint32_t)mb * 1012;
+	return d;
+}
 
 //FORMAT.X の中の起動コード (Human68k 3.02 で確認)
 static const uint32_t IPL_CRC   = 0x5f2f6abc;
@@ -213,10 +227,11 @@ static std::vector<uint8_t> blank_hdf(const SasiDisk &d, const HddBoot *boot)
 //SCSI ハードディスク (1レコードは 1024 バイト、装置のブロックは 512 バイト)
 //  起動コードと SCSI ドライバの配置は FORMAT.X に合わせる
 //---------------------------------------------------------------------------
-static const int      SCSI_SIZES[]     = { 40, 100, 200, 500, 1024, 2048 };
 static const uint32_t SCSI_PART_START  = 32;		//パーティションの先頭 (レコード)
 static const uint32_t SCSI_EXTRA       = 64;		//パーティション以外のレコード数
 static const uint32_t MAX_FAT16        = 0xfff0;
+//パーティションの上限 (64KB のクラスタで MAX_FAT16 個分)
+static const uint32_t SCSI_MAX_SECTORS = MAX_FAT16 * 64;
 
 //FORMAT.X の中の起動コード (Human68k 3.02 で確認)
 struct Block { uint32_t size, crc; uint8_t head[4]; };
@@ -264,11 +279,17 @@ static bool load_scsi_boot(Image &from, ScsiBoot &boot)
 }
 
 //---------------------------------------------------------------------------
-//空のパーティションを1つ持つ HDS。boot が無ければ起動できないディスクになる
+//空のパーティションを1つ持つ HDS。boot (起動コードと SCSI ドライバ) が無いと、
+//Human68k はドライブとして認識しない。FORMAT.X で初期化してから使うディスクになる
 static void blank_hds(uint32_t mb, const ScsiBoot *boot, DiskData &img)
 {
 	uint32_t sectors = mb * 1024;					//パーティションの大きさ
 	uint32_t records = sectors + SCSI_EXTRA;		//ディスク全体
+	//4096MB はディスク全体をその大きさにして、パーティションは上限に収める
+	if(sectors>SCSI_MAX_SECTORS) {
+		records = sectors;
+		sectors = SCSI_MAX_SECTORS;
+	}
 	uint32_t spc = 1;
 	while(sectors / spc>MAX_FAT16) spc *= 2;
 	uint32_t spf = (sectors / spc * 2 + SEC - 1) / SEC;
@@ -373,21 +394,16 @@ Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles
 
 	DiskData img;
 	if(_wcsicmp(ext, L".hdf")==0) {
-		const SasiDisk *disk = nullptr;
-		for(const SasiDisk &d : SASI_DISKS)
-			if(d.mb==hddMB) disk = &d;
-		if(!disk) return Result::Unsupported;
+		if(hddMB<HDF_MIN_MB || hddMB>HDF_MAX_MB) return Result::Unsupported;
+		SasiDisk disk = sasi_disk(hddMB);
 		if(sys && !copyFiles) sys = false;
 		HddBoot boot;
 		if(sys && !load_hdd_boot(from, boot)) return Result::NoHddBoot;
-		img.add(0, blank_hdf(*disk, sys? &boot : nullptr));
+		img.add(0, blank_hdf(disk, sys? &boot : nullptr));
 		img.size = img.parts[0].data.size();
 	}
 	else if(_wcsicmp(ext, L".hds")==0) {
-		bool known = false;
-		for(int mb : SCSI_SIZES)
-			if(mb==hddMB) known = true;
-		if(!known) return Result::Unsupported;
+		if(hddMB<HDS_MIN_MB || hddMB>HDS_MAX_MB) return Result::Unsupported;
 		ScsiBoot boot;
 		if(sys && !load_scsi_boot(from, boot)) return Result::NoHddBoot;
 		blank_hds((uint32_t)hddMB, sys? &boot : nullptr, img);
