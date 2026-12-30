@@ -1,6 +1,7 @@
 # axx68k (X68000 ディスクイメージ用 Susie 64bit 書庫プラグイン)
 
 X68000 の FDD / HDD イメージの中身を、一覧表示して展開する。ファイルの追加、上書き、削除、改名、移動、ディレクトリの作成もできる。
+2HD のフロッピーイメージは、新しく作ることもできる。
 
 ## 対応形式
 
@@ -53,6 +54,7 @@ imgtool ls | check | get
 `TwentyOne.x` を使う環境では、次のどちらかで追加できる。
 
 - `imgtool` に `-21` を付ける。
+- 設定ダイアログの「TwentyOne.x 対応」を有効にする。
 - `axx68k.sph` と同じフォルダの `axx68k.ini` に指定する。
 
 ```ini
@@ -60,12 +62,39 @@ imgtool ls | check | get
 LongNames=1
 ```
 
+## イメージの新規作成
+
+XDF / DIM / D88 の 2HD イメージを作る。空のイメージと、システムを入れた起動ディスクを作れる。HDF / HDS の作成には対応していない。
+
+システムは配布していない。起動できる Human68k のディスク (2HD) を用意して、取得元に指定する。
+
+- 最小限: `HUMAN.SYS` と `COMMAND.X`
+- すべてのファイル: 取得元のファイルとディレクトリ
+
+同じ名前のファイルがある場合は作成しない。
+
+### 設定ダイアログ
+
+Susie プラグインの設定か、次のコマンドで開く。
+
+```
+rundll32.exe "<フォルダ>\axx68k.sph",CreateImage [作成先のフォルダ]
+```
+
+作成先を省略すると、カレントディレクトリになる。NyanFi では、外部ツールの実行ファイルに `C:\Windows\System32\rundll32.exe`、パラメータに `"<フォルダ>\axx68k.sph",CreateImage $P` を指定すると、カレントパスに作成できる。
+
+ダイアログでは、TwentyOne.x 対応 (下の `LongNames`) も指定できる。設定は `axx68k.ini` に保存する。
+
+コマンドラインでは `imgtool new <イメージ> [-sys <起動ディスク>] [-all]`。
+
 ## 構成
 
 | 場所 | 内容 |
 |---|---|
 | `src\x68kimg.*` | イメージの解析 (コンテナ、パーティション、Human68k) |
 | `src\x68kwrite.cpp` | イメージへの書き込み |
+| `src\x68kmake.cpp` | イメージの新規作成 |
+| `src\dialog.cpp` | 設定ダイアログ |
 | `src\plugin.cpp` | SPH の export |
 | `tools\sphtest.cpp` | 確認用。`sphtest axx68k.sph イメージ [出力先]` で一覧と展開 |
 | `tools\imgtool.cpp` | 確認と書き込み |

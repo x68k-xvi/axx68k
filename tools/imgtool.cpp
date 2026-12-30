@@ -18,7 +18,8 @@ using x68k::Result;
 //---------------------------------------------------------------------------
 static int usage()
 {
-	wprintf(L"imgtool ls    <イメージ>\n"
+	wprintf(L"imgtool new   <イメージ> [-sys <起動ディスク>] [-all]  (XDF / DIM / D88)\n"
+			L"imgtool ls    <イメージ>\n"
 			L"imgtool check <イメージ>\n"
 			L"imgtool get   <イメージ> <イメージ内のファイル> <出力ファイル>\n"
 			L"imgtool add   <イメージ> <ファイルかフォルダ> [イメージ内のフォルダ] [-f] [-21]  (-f: 上書き)\n"
@@ -83,6 +84,21 @@ int wmain(int argc, wchar_t **argv)
 	if(argc<3) return usage();
 	std::wstring cmd = argv[1];
 	const wchar_t *image = argv[2];
+
+	//新規作成
+	if(cmd==L"new") {
+		const wchar_t *sys = nullptr;
+		bool all = false;
+		for(int i=3; i<argc; i++) {
+			if(wcscmp(argv[i], L"-sys")==0 && i + 1<argc) sys = argv[++i];
+			else if(wcscmp(argv[i], L"-all")==0) all = true;
+			else return usage();
+		}
+		Result r = x68k::createImage(image, sys, all);
+		if(r!=Result::Ok) return fail(image, r);
+		wprintf(L"作成しました: %ls\n", image);
+		return 0;
+	}
 
 	std::vector<std::wstring> args;
 	bool force = false, recursive = false, long_names = false;

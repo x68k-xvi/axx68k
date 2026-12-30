@@ -108,7 +108,7 @@ struct CheckResult {
 //---------------------------------------------------------------------------
 enum class Result {
 	Ok, NotFound, Exists, NoSpace, DirFull, BadName, ReadOnly, NotDir, IsDir, NotEmpty,
-	Broken, IoError, Unsupported, SameShortName, Protected
+	Broken, IoError, Unsupported, SameShortName, Protected, NotSystem
 };
 const wchar_t *resultText(Result r);
 
@@ -141,6 +141,8 @@ public:
 	Result addHostFile(const std::wstring &path, const wchar_t *hostFile, bool overwrite);
 	//hostDir の更新日時でディレクトリを作る (NULL なら現在の日時)
 	Result makeHostDir(const std::wstring &path, const wchar_t *hostDir);
+	//起動ディスク from のシステムを、空のディスクに複製する
+	Result copySystem(Image &from, bool allFiles);
 	//変更を確定する。16MB 以下のイメージは、ここで初めてファイルに反映する
 	Result commit();
 
@@ -182,9 +184,15 @@ private:
 	void freeChain(Volume &v, const std::vector<uint32_t> &cl);
 	Result resolveParent(const std::wstring &path, int &vi, uint32_t &dirCluster, std::wstring &leaf);
 	Result newSlot(Volume &v, uint32_t dirCluster, size_t dataClusters, uint64_t &off);
+	Result copySlot(Image &from, const Slot &s, uint32_t dirCluster, int depth);
 	Result collect(const Volume &v, uint32_t cluster, int depth, std::set<uint32_t> &visited,
 				   std::vector<uint32_t> &clusters);
 };
+
+//2HD の XDF / DIM / D88 を作る (形式は拡張子)。同じ名前があれば Exists。
+//systemDisk を指定すると、起動コードと HUMAN.SYS、COMMAND.X を複製する。
+//allFiles なら起動ディスクの全ファイルを複製する
+Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles);
 
 //Shift_JIS の名前を作る。使えない名前は false
 bool encodeName(const std::wstring &name, uint8_t (&entry)[32]);

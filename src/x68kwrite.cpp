@@ -44,6 +44,7 @@ const wchar_t *resultText(Result r)
 	case Result::Unsupported:	return L"この形式や構成への書き込みには対応していません";
 	case Result::Protected:		return L"ディスクが書き込み禁止になっています";
 	case Result::SameShortName:	return L"先頭 8 文字と拡張子が同じ名前があります (TwentyOne.x 環境なら -21)";
+	case Result::NotSystem:		return L"起動できる 2HD のシステムディスクではありません";
 	}
 	return L"";
 }
@@ -628,6 +629,96 @@ Result Image::makeDir(const std::wstring &path, uint16_t date, uint16_t time)
 	if(!writeChain(v, cl, dots, sizeof(dots))) return Result::IoError;
 	if(!src->write(off, ent, 32)) return Result::IoError;
 	return src->flush()? Result::Ok : Result::IoError;
+}
+
+//---------------------------------------------------------------------------
+//from の項目を、名前、属性、日時を変えずに複製する
+Result Image::copySlot(Image &from, const Slot &s, uint32_t dirCluster, int depth)
+{
+	Volume &v = vols[0];
+	const Volume &fv = from.vols[0];
+	bool is_dir = (s.raw[11] & 0x10)!=0;
+	uint32_t top  = le16(s.raw + 0x1a);
+	uint32_t size = le32(s.raw + 0x1c);
+	uint64_t csize = (uint64_t)v.bps * v.spc;
+
+	std::vector<uint8_t> data;
+	if(!is_dir && size>0) {
+		if(size>(uint64_t)fv.clusters * csize || !from.readChain(fv, top, size, data)) return Result::Broken;
+	}
+	size_t need = is_dir? 1 : (size_t)((data.size() + csize - 1) / csize);
+
+	uint64_t off;
+	Result r = newSlot(v, dirCluster, need, off);
+	if(r!=Result::Ok) return r;
+	std::vector<uint32_t> cl = freeClusters(v, need);
+
+	uint8_t ent[32];
+	memcpy(ent, s.raw, 32);
+	put16(ent + 0x1a, cl.empty()? 0 : cl[0]);
+	if(is_dir) {
+		uint8_t dots[64] = {};
+		for(int i=0; i<2; i++) {
+			uint8_t *d = dots + i * 32;
+			memcpy(d, ent, 32);
+			memset(d, ' ', 11);
+			memset(d + 12, 0, 10);
+			memcpy(d, "..", i + 1);
+			d[11] = 0x10;
+			put16(d + 0x1a, (i==0)? cl[0] : dirCluster);
+		}
+		if(!writeChain(v, cl, dots, sizeof(dots))) return Result::IoError;
+	}
+	else if(!writeChain(v, cl, data.data(), data.size())) return Result::IoError;
+	if(!src->write(off, ent, 32)) return Result::IoError;
+	dirty = true;
+
+	if(is_dir && top>=2) {
+		if(depth>=MAX_TREE) return Result::Broken;
+		std::vector<Slot> items;
+		if(!from.scanDir(fv, top, items)) return Result::IoError;
+		for(const Slot &x : items) {
+			r = copySlot(from, x, cl[0], depth + 1);
+			if(r!=Result::Ok) return r;
+		}
+	}
+	return Result::Ok;
+}
+
+//---------------------------------------------------------------------------
+Result Image::copySystem(Image &from, bool allFiles)
+{
+	if(!writable || vols.size()!=1 || from.vols.size()!=1) return Result::NotSystem;
+	const Volume &v = vols[0], &fv = from.vols[0];
+	if(v.bps!=fv.bps || v.spc!=fv.spc || v.clusters!=fv.clusters || v.rootEntries!=fv.rootEntries
+		|| v.base!=0 || fv.base!=0) return Result::NotSystem;
+
+	std::vector<uint8_t> boot(v.bps);
+	if(!from.src->read(0, boot.data(), boot.size()) || boot[0]!=0x60) return Result::NotSystem;
+
+	std::vector<Slot> items;
+	if(!from.scanDir(fv, 0, items)) return Result::IoError;
+	const char *first[] = { "HUMAN   SYS", "COMMAND X  " };
+	std::vector<const Slot*> order;
+	for(const char *name : first)
+		for(const Slot &s : items)
+			if(_strnicmp((const char*)s.raw, name, 11)==0) order.push_back(&s);
+	//HUMAN.SYS は必須
+	if(order.empty() || _strnicmp((const char*)order[0]->raw, first[0], 11)!=0) return Result::NotSystem;
+	if(allFiles) {
+		for(const Slot &s : items)
+			if(_strnicmp((const char*)s.raw, first[0], 11)!=0 && _strnicmp((const char*)s.raw, first[1], 11)!=0)
+				order.push_back(&s);
+	}
+
+	if(!prepare(vols[0], 0)) return Result::Broken;
+	for(const Slot *s : order) {
+		Result r = copySlot(from, *s, 0, 0);
+		if(r!=Result::Ok) return r;
+	}
+	if(!src->write(0, boot.data(), boot.size())) return Result::IoError;
+	dirty = true;
+	return Result::Ok;
 }
 
 //---------------------------------------------------------------------------
