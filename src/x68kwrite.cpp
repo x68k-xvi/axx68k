@@ -688,6 +688,93 @@ Result Image::remove(const std::wstring &path, bool recursive)
 }
 
 //---------------------------------------------------------------------------
+//"a\\b\\" のような区切りをそろえる
+static std::wstring normalize(const std::wstring &path)
+{
+	std::wstring out;
+	for(wchar_t c : path) {
+		if(c==L'/') c = L'\\';
+		if(c==L'\\' && (out.empty() || out.back()==L'\\')) continue;
+		out += c;
+	}
+	if(!out.empty() && out.back()==L'\\') out.pop_back();
+	return out;
+}
+
+//---------------------------------------------------------------------------
+Result Image::rename(const std::wstring &from, const std::wstring &to)
+{
+	std::wstring src_path = normalize(from), dst_path = normalize(to);
+	int vi, vi2;
+	uint32_t dir, dir2;
+	std::wstring leaf, leaf2;
+	Result r = resolveParent(src_path, vi, dir, leaf);
+	if(r!=Result::Ok) return r;
+	r = resolveParent(dst_path, vi2, dir2, leaf2);
+	if(r!=Result::Ok) return r;
+	if(vi!=vi2) return Result::Unsupported;
+	Volume &v = vols[vi];
+
+	std::vector<Slot> items;
+	if(!scanDir(v, dir, items)) return Result::IoError;
+	const Slot *s = find_slot(items, leaf);
+	if(!s) return Result::NotFound;
+	if(s->raw[11] & 0x01) return Result::ReadOnly;
+	Slot old = *s;
+	bool is_dir = (old.raw[11] & 0x10)!=0;
+
+	//自分の下には移動できない
+	if(is_dir && dst_path.size()>src_path.size() && dst_path[src_path.size()]==L'\\'
+		&& _wcsnicmp(dst_path.c_str(), src_path.c_str(), src_path.size())==0) return Result::Unsupported;
+
+	std::vector<Slot> dst_items;
+	if(!scanDir(v, dir2, dst_items)) return Result::IoError;
+	const Slot *d = find_slot(dst_items, leaf2);
+	if(d && d->off!=old.off) return Result::Exists;
+
+	uint8_t ent[32];
+	memcpy(ent, old.raw, 32);
+	//名前を変えない移動は、元のバイト列をそのまま使う
+	if(leaf2!=old.name) {
+		uint8_t name[32];
+		if(!encodeName(leaf2, name)) return Result::BadName;
+		memcpy(ent, name, 11);
+		memcpy(ent + 12, name + 12, 10);
+	}
+	if(!longNames) {
+		for(const Slot &x : dst_items)
+			if(x.off!=old.off && same_short_name(x.raw, ent)) return Result::SameShortName;
+	}
+
+	if(dir==dir2) {
+		if(!src->write(old.off, ent, 32)) return Result::IoError;
+		dirty = true;
+		return src->flush()? Result::Ok : Result::IoError;
+	}
+
+	uint64_t off;
+	r = newSlot(v, dir2, 0, off);
+	if(r!=Result::Ok) return r;
+	if(!src->write(off, ent, 32)) return Result::IoError;
+	uint8_t mark = 0xe5;
+	if(!src->write(old.off, &mark, 1)) return Result::IoError;
+	dirty = true;
+
+	//移動したディレクトリの ".." を新しい親にする
+	uint32_t top = le16(old.raw + 0x1a);
+	if(is_dir && top>=2) {
+		uint8_t dots[32];
+		uint64_t pos = v.dataOff + (uint64_t)(top - 2) * v.bps * v.spc + 32;
+		if(!src->read(pos, dots, 32)) return Result::IoError;
+		if(memcmp(dots, "..         ", 11)==0) {
+			put16(dots + 0x1a, dir2);
+			if(!src->write(pos, dots, 32)) return Result::IoError;
+		}
+	}
+	return src->flush()? Result::Ok : Result::IoError;
+}
+
+//---------------------------------------------------------------------------
 static void dos_time(const FILETIME &ft, uint16_t &date, uint16_t &time)
 {
 	FILETIME local;

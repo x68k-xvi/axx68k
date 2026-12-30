@@ -135,6 +135,8 @@ public:
 				   uint16_t date, uint16_t time, bool overwrite);
 	Result makeDir(const std::wstring &path, uint16_t date, uint16_t time);
 	Result remove(const std::wstring &path, bool recursive);
+	//改名と、同じボリューム内の移動。from と to はどちらも path の形
+	Result rename(const std::wstring &from, const std::wstring &to);
 	//ホストのファイルを追加する。更新日時も引き継ぐ
 	Result addHostFile(const std::wstring &path, const wchar_t *hostFile, bool overwrite);
 	//hostDir の更新日時でディレクトリを作る (NULL なら現在の日時)

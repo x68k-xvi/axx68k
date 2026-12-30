@@ -156,7 +156,7 @@ int read_entry(const wchar_t *src, size_t pos, std::vector<uint8_t> &data, std::
 
 const wchar_t *INFO[] = {
 	L"00AM",
-	L"X68000 disk image plug-in 0.2",
+	L"X68000 disk image plug-in 0.3",
 	L"*.xdf;*.hdf;*.hds;*.dim;*.d88",
 	L"X68000 ディスクイメージ"
 };
@@ -243,6 +243,30 @@ SPI_EXPORT int __stdcall ArcWriteDeleteW(void *handle, LPCWSTR path)
 	if(!handle || !path) return CODE_OTHER;
 	try {
 		return to_code(((x68k::Image*)handle)->remove(path, true));
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+//空のディレクトリ (またはファイル) だけを削除する
+SPI_EXPORT int __stdcall ArcWriteRmDirW(void *handle, LPCWSTR path)
+{
+	if(!handle || !path) return CODE_OTHER;
+	try {
+		return to_code(((x68k::Image*)handle)->remove(path, false));
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+//改名と、同じパーティション内の移動
+SPI_EXPORT int __stdcall ArcWriteRenameW(void *handle, LPCWSTR from, LPCWSTR to)
+{
+	if(!handle || !from || !to) return CODE_OTHER;
+	try {
+		return to_code(((x68k::Image*)handle)->rename(from, to));
 	}
 	catch(...) {
 		return CODE_OTHER;

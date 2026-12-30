@@ -23,6 +23,7 @@ static int usage()
 			L"imgtool get   <イメージ> <イメージ内のファイル> <出力ファイル>\n"
 			L"imgtool add   <イメージ> <ファイルかフォルダ> [イメージ内のフォルダ] [-f] [-21]  (-f: 上書き)\n"
 			L"imgtool mkdir <イメージ> <イメージ内のフォルダ> [-21]\n"
+			L"imgtool ren   <イメージ> <イメージ内の名前> <新しい名前 (フォルダ付き)> [-21]\n"
 			L"imgtool del   <イメージ> <イメージ内の名前> [-r]  (-r: 中身ごと削除)\n"
 			L"-21: TwentyOne.x 環境向け。先頭 8 文字と拡張子が同じ名前も追加する\n"
 			L"書き込めるのは XDF / HDF / HDS / DIM / D88 です。事前にイメージの複製を作ってください。\n");
@@ -128,7 +129,7 @@ int wmain(int argc, wchar_t **argv)
 		return fail(args[0], Result::NotFound);
 	}
 
-	if((cmd!=L"add" && cmd!=L"mkdir" && cmd!=L"del") || args.empty() || args.size()>2) return usage();
+	if((cmd!=L"add" && cmd!=L"mkdir" && cmd!=L"del" && cmd!=L"ren") || args.empty() || args.size()>2) return usage();
 	Result r = img.openForWrite(image);
 	if(r!=Result::Ok) return fail(image, r);
 	img.allowLongNames(long_names);
@@ -141,6 +142,15 @@ int wmain(int argc, wchar_t **argv)
 		std::wstring dir  = (args.size()>1)? args[1] : std::wstring();
 		if(!dir.empty() && dir.back()!=L'\\' && dir.back()!=L'/') dir += L'\\';
 		add_item(img, host, dir + name, force, ok, ng);
+	}
+	else if(cmd==L"ren") {
+		if(args.size()!=2) return usage();
+		r = img.rename(args[0], args[1]);
+		if(r==Result::Ok) ok++;
+		else {
+			fail(args[0], r);
+			ng++;
+		}
 	}
 	else {
 		if(args.size()!=1) return usage();
