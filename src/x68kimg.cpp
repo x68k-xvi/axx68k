@@ -1,7 +1,7 @@
 ﻿//----------------------------------------------------------------------//
 // Copyright (C) 2026 x68k-xvi
 // SPDX-License-Identifier: GPL-3.0-or-later
-// X68000 ディスクイメージの読み取り (読み出し専用)
+// X68000 ディスクイメージの読み取り (書き込みは x68kwrite.cpp)
 //----------------------------------------------------------------------//
 #include <windows.h>
 #include <share.h>
@@ -43,105 +43,235 @@ public:
 };
 
 //---------------------------------------------------------------------------
-//メモリ上に並べ直したイメージ (DIM / D88)
-//---------------------------------------------------------------------------
-class MemSource : public Source
+bool MemSource::read(uint64_t off, void *buf, size_t n)
 {
-public:
-	std::vector<uint8_t> data;
-	uint64_t size() const override { return data.size(); }
-	bool read(uint64_t off, void *buf, size_t n) override
-	{
-		if(off>data.size() || n>data.size() - off) return false;
-		memcpy(buf, data.data() + off, n);
-		return true;
+	if(off>data.size() || n>data.size() - off) return false;
+	memcpy(buf, data.data() + off, n);
+	return true;
+}
+//---------------------------------------------------------------------------
+bool MemSource::write(uint64_t off, const void *buf, size_t n)
+{
+	if(!writable(off, n)) {
+		failed = true;
+		return false;
 	}
-};
+	memcpy(data.data() + off, buf, n);
+	return true;
+}
 
 //---------------------------------------------------------------------------
 //DIM: 256 バイトのヘッダと、あるトラックだけを前から詰めたデータ
 //  (DIM と D88 の読み方は pix68k の src/x68k/fdd.cpp を参考にした)
+//書き戻すときは、書き込んだトラックを「あり」にして詰め直す
 //---------------------------------------------------------------------------
-static bool load_dim(const std::vector<uint8_t> &img, std::vector<uint8_t> &out)
+namespace {
+
+const int DIM_TRACKS = 168;
+
+class DimSource : public MemSource
 {
-	if(img.size()<0x100) return false;
-	uint32_t track;		//1トラックのバイト数
-	switch(img[0]) {
-	case 0: track =  8 * 1024; break;	//2HD
-	case 1: track =  9 * 1024; break;	//2HS
-	case 2: track = 15 *  512; break;	//2HC
-	case 3: track =  9 * 1024; break;	//2HDE
-	case 9: track = 18 *  512; break;	//2HQ
-	default: return false;
+public:
+	std::vector<uint8_t> header;	//256 バイト
+	std::vector<uint8_t> tail;		//最後のトラックより後ろのデータ
+	uint32_t track = 0;				//1トラックのバイト数
+	bool complete = true;			//ヘッダのとおりのデータがある
+
+	bool load(const std::vector<uint8_t> &img)
+	{
+		if(img.size()<0x100) return false;
+		switch(img[0]) {
+		case 0: track =  8 * 1024; break;	//2HD
+		case 1: track =  9 * 1024; break;	//2HS
+		case 2: track = 15 *  512; break;	//2HC
+		case 3: track =  9 * 1024; break;	//2HDE
+		case 9: track = 18 *  512; break;	//2HQ
+		default: return false;
+		}
+		header.assign(img.begin(), img.begin() + 0x100);
+
+		size_t src = 0x100;
+		for(int t=0; t<DIM_TRACKS; t++) {
+			if(!img[1 + t]) continue;
+			if(src + track>img.size()) {
+				complete = false;
+				break;
+			}
+			data.resize((size_t)(t + 1) * track, 0);
+			memcpy(&data[(size_t)t * track], &img[src], track);
+			src += track;
+		}
+		tail.assign(img.begin() + src, img.end());
+		return !data.empty();
 	}
 
-	size_t src = 0x100;
-	for(int t=0; t<168 && src + track<=img.size(); t++) {
-		if(!img[1 + t]) continue;
-		out.resize((size_t)(t + 1) * track, 0);
-		memcpy(&out[(size_t)t * track], &img[src], track);
-		src += track;
+	bool write(uint64_t off, const void *buf, size_t n) override
+	{
+		if(!MemSource::write(off, buf, n)) return false;
+		if(n>0)
+			for(size_t t=(size_t)(off / track); t<=(size_t)((off + n - 1) / track); t++)
+				if(!header[1 + t]) header[1 + t] = 1;
+		return true;
 	}
-	return !out.empty();
-}
+
+	void grow(uint64_t end) override
+	{
+		uint64_t len = (end + track - 1) / track * track;
+		if(len>data.size() && len<=(uint64_t)DIM_TRACKS * track) data.resize((size_t)len, 0);
+	}
+
+	bool canWrite() const override { return complete; }
+
+	std::vector<uint8_t> image() const override
+	{
+		std::vector<uint8_t> out = header;
+		for(size_t t=0; (t + 1) * track<=data.size(); t++)
+			if(header[1 + t]) out.insert(out.end(), data.begin() + t * track, data.begin() + (t + 1) * track);
+		out.insert(out.end(), tail.begin(), tail.end());
+		return out;
+	}
+};
 
 //---------------------------------------------------------------------------
 //D88: ヘッダのトラック表と、セクタごとの 16 バイトの見出し
+//書き戻すときは、元のファイルの該当するセクタだけを差し替える
 //---------------------------------------------------------------------------
-static bool load_d88(const std::vector<uint8_t> &img, std::vector<uint8_t> &out)
+class D88Source : public MemSource
 {
-	if(img.size()<0x2a0) return false;
-	size_t total = le32(&img[0x1c]);
-	if(total>img.size()) return false;
+	struct Seg { size_t pos, file, len; bool ok; };
+	std::vector<uint8_t> raw;		//ファイルそのもの
+	std::vector<Seg> segs;			//pos の順
+	bool regular = true;			//全トラックが同じ構成
 
-	size_t header = 0x2b0;
-	for(int t=0; t<160; t++) {
-		uint32_t off = le32(&img[0x20 + t * 4]);
-		if(off==0) continue;
-		if(off==0x2a0) header = 0x2a0;
-		break;
+	//off を含むセクタ
+	size_t find(uint64_t off) const
+	{
+		auto it = std::upper_bound(segs.begin(), segs.end(), off,
+					[](uint64_t o, const Seg &s) { return o<s.pos; });
+		return (it==segs.begin())? segs.size() : (size_t)(it - segs.begin()) - 1;
 	}
-	if(total<header) return false;
-	int tables = (int)((header - 0x20) / 4);
 
-	size_t track_len = 0;	//最初のトラックの長さ (抜けたトラックを同じ長さで埋める)
-	int skipped = 0;
-	for(int t=0; t<tables; t++) {
-		size_t p = le32(&img[0x20 + t * 4]);
-		if(p<header || p + 16>total) {
-			skipped++;
-			continue;
-		}
-		int nsec = le16(&img[p + 4]);
-		if(nsec<=0 || nsec>64) {
-			skipped++;
-			continue;
-		}
+public:
+	bool load(std::vector<uint8_t> &&img)
+	{
+		raw = std::move(img);
+		if(raw.size()<0x2a0) return false;
+		size_t total = le32(&raw[0x1c]);
+		if(total>raw.size()) return false;
 
-		std::vector<std::pair<int, std::pair<size_t, size_t>>> secs;	//R, 位置, 長さ
-		for(int i=0; i<nsec; i++) {
-			if(p + 16>total) break;
-			size_t sz = le16(&img[p + 0x0e]);
-			if(sz>total - p - 16) break;
-			secs.push_back({img[p + 2], {p + 16, sz}});
-			p += 16 + sz;
+		size_t header = 0x2b0;
+		for(int t=0; t<160; t++) {
+			uint32_t off = le32(&raw[0x20 + t * 4]);
+			if(off==0) continue;
+			if(off==0x2a0) header = 0x2a0;
+			break;
 		}
-		if(secs.empty()) {
-			skipped++;
-			continue;
-		}
-		std::stable_sort(secs.begin(), secs.end(),
-			[](const auto &a, const auto &b) { return a.first<b.first; });
+		if(total<header) return false;
+		int tables = (int)((header - 0x20) / 4);
 
-		out.resize(out.size() + track_len * skipped, 0);
-		skipped = 0;
-		size_t top = out.size();
-		for(const auto &s : secs)
-			out.insert(out.end(), img.begin() + s.second.first, img.begin() + s.second.first + s.second.second);
-		if(track_len==0) track_len = out.size() - top;
-		if(out.size()>FLOPPY_MAX) return false;
+		size_t track_len = 0;	//最初のトラックの長さ (抜けたトラックを同じ長さで埋める)
+		int skipped = 0;
+		for(int t=0; t<tables; t++) {
+			size_t p = le32(&raw[0x20 + t * 4]);
+			if(p<header || p + 16>total) {
+				skipped++;
+				continue;
+			}
+			int nsec = le16(&raw[p + 4]);
+			if(nsec<=0 || nsec>64) {
+				skipped++;
+				continue;
+			}
+
+			struct Sec { int r; size_t file, len; bool ok; };
+			std::vector<Sec> secs;
+			for(int i=0; i<nsec; i++) {
+				if(p + 16>total) break;
+				size_t sz = le16(&raw[p + 0x0e]);
+				if(sz>total - p - 16) break;
+				//削除データやエラーの情報があるセクタには書かない
+				secs.push_back({raw[p + 2], p + 16, sz, raw[p + 7]==0 && raw[p + 8]==0});
+				p += 16 + sz;
+			}
+			if(secs.empty()) {
+				skipped++;
+				continue;
+			}
+			std::stable_sort(secs.begin(), secs.end(), [](const Sec &a, const Sec &b) { return a.r<b.r; });
+
+			if(skipped>0 && track_len==0) regular = false;
+			data.resize(data.size() + track_len * skipped, 0);
+			skipped = 0;
+			size_t top = data.size();
+			for(size_t i=0; i<secs.size(); i++) {
+				const Sec &s = secs[i];
+				if(s.r!=(int)i + 1 || s.len!=secs[0].len) regular = false;
+				segs.push_back({data.size(), s.file, s.len, s.ok});
+				data.insert(data.end(), raw.begin() + s.file, raw.begin() + s.file + s.len);
+			}
+			if((int)secs.size()!=nsec) regular = false;
+			if(track_len==0) track_len = data.size() - top;
+			else if(data.size() - top!=track_len) regular = false;
+			if(data.size()>FLOPPY_MAX) return false;
+		}
+		return !data.empty();
 	}
-	return !out.empty();
+
+	//範囲の全体が、書けるセクタに対応していること
+	bool writable(uint64_t off, size_t n) const override
+	{
+		if(!MemSource::writable(off, n)) return false;
+		uint64_t end = off + n;
+		for(size_t i=find(off); off<end; i++) {
+			if(i>=segs.size() || !segs[i].ok || off<segs[i].pos || off>=segs[i].pos + segs[i].len) return false;
+			off = segs[i].pos + segs[i].len;
+		}
+		return true;
+	}
+
+	bool write(uint64_t off, const void *buf, size_t n) override
+	{
+		if(!MemSource::write(off, buf, n)) return false;
+		uint64_t end = off + n;
+		for(size_t i=find(off); i<segs.size() && segs[i].pos<end; i++) {
+			size_t a = (size_t)std::max<uint64_t>(off, segs[i].pos);
+			size_t b = (size_t)std::min<uint64_t>(end, segs[i].pos + segs[i].len);
+			if(a<b) memcpy(&raw[segs[i].file + (a - segs[i].pos)], &data[a], b - a);
+		}
+		return true;
+	}
+
+	bool writeProtected() const override { return (raw[0x1a] & 0x10)!=0; }
+	bool canWrite() const override { return regular; }
+	std::vector<uint8_t> image() const override { return raw; }
+};
+
+} // namespace
+
+//---------------------------------------------------------------------------
+bool isFloppyContainer(const wchar_t *fnam)
+{
+	const wchar_t *ext = wcsrchr(fnam, L'.');
+	return ext && (_wcsicmp(ext, L".dim")==0 || _wcsicmp(ext, L".d88")==0);
+}
+
+//---------------------------------------------------------------------------
+std::unique_ptr<MemSource> loadMemSource(const wchar_t *fnam, std::vector<uint8_t> &&img)
+{
+	const wchar_t *ext = wcsrchr(fnam, L'.');
+	if(ext && _wcsicmp(ext, L".dim")==0) {
+		std::unique_ptr<DimSource> dim(new DimSource());
+		if(!dim->load(img)) return nullptr;
+		return dim;
+	}
+	if(ext && _wcsicmp(ext, L".d88")==0) {
+		std::unique_ptr<D88Source> d88(new D88Source());
+		if(!d88->load(std::move(img))) return nullptr;
+		return d88;
+	}
+	std::unique_ptr<MemSource> mem(new MemSource());
+	mem->data = std::move(img);
+	return mem;
 }
 
 //---------------------------------------------------------------------------
@@ -194,6 +324,9 @@ bool Image::openVolume(uint64_t base, bool floppy)
 	if(v.clusters==0 || v.clusters>=0xfff5) return false;
 	v.fat16 = (v.clusters>=0xff5);
 	v.bigEndian = big;
+	v.fatOff = base + (uint64_t)p.rsv * p.bps;
+	v.fatLen = (uint64_t)p.spf * p.bps;
+	v.fats   = p.fats;
 
 	size_t need = v.fat16? ((size_t)v.clusters + 2) * 2 : (((size_t)v.clusters + 2) * 3 + 1) / 2;
 	size_t have = (size_t)p.spf * p.bps;
@@ -239,25 +372,27 @@ bool Image::open(const wchar_t *fnam)
 	}
 	std::unique_ptr<FileSource> file(new FileSource(fp, (uint64_t)len));
 
-	const wchar_t *ext = wcsrchr(fnam, L'.');
-	bool is_dim = (ext && _wcsicmp(ext, L".dim")==0);
-	bool is_d88 = (ext && _wcsicmp(ext, L".d88")==0);
-
-	if(is_dim || is_d88) {
+	if(isFloppyContainer(fnam)) {
 		if((uint64_t)len>FLOPPY_MAX) return false;
 		std::vector<uint8_t> img((size_t)len);
 		if(!file->read(0, img.data(), img.size())) return false;
-		std::unique_ptr<MemSource> mem(new MemSource());
-		if(!(is_dim? load_dim(img, mem->data) : load_d88(img, mem->data))) return false;
-		src = std::move(mem);
-		return openVolume(0, true);
+		src = loadMemSource(fnam, std::move(img));
+		return src && openVolume(0, true);
 	}
 
 	src = std::move(file);
+	return probe((uint64_t)len);
+}
+
+//---------------------------------------------------------------------------
+//パーティションの有無を調べてボリュームを登録する
+//---------------------------------------------------------------------------
+bool Image::probe(uint64_t len)
+{
 
 	uint8_t sig[8] = {};
 	if(src->read(0, sig, sizeof(sig)) && memcmp(sig, "X68SCSI1", 8)==0) return openPartitions(0x800, 1024);
-	if((uint64_t)len!=XDF_SIZE && openPartitions(0x400, 256)) return true;
+	if(len!=XDF_SIZE && openPartitions(0x400, 256)) return true;
 	//パーティションの無いイメージ
 	return openVolume(0, true);
 }
@@ -319,7 +454,7 @@ static std::wstring to_wname(const std::string &s)
 }
 
 //---------------------------------------------------------------------------
-static bool is_device_name(const std::wstring &base)
+bool isDeviceName(const std::wstring &base)
 {
 	static const wchar_t *names[] = {
 		L"CON", L"PRN", L"AUX", L"NUL",
@@ -339,7 +474,7 @@ static std::wstring make_name(std::string base, std::string ext, std::set<std::w
 	std::wstring b = to_wname(base);
 	std::wstring e = to_wname(ext);
 	if(b.empty()) b = L"_";
-	if(is_device_name(b)) b += L"_";
+	if(isDeviceName(b)) b += L"_";
 
 	for(int i=1; ; i++) {
 		std::wstring s = b;
@@ -361,63 +496,94 @@ static std::string field(const uint8_t *p, size_t n)
 }
 
 //---------------------------------------------------------------------------
-void Image::walk(int vi, const std::vector<uint8_t> &dir, const std::wstring &path, int depth,
+bool Image::scanDir(const Volume &v, uint32_t cluster, std::vector<Slot> &items,
+					std::vector<uint64_t> *freeSlots, std::vector<uint64_t> *allSlots)
+{
+	//ディレクトリを構成する領域
+	std::vector<std::pair<uint64_t, size_t>> segs;
+	if(cluster==0) {
+		segs.push_back({v.rootOff, (size_t)v.rootEntries * 32});
+	}
+	else {
+		//長さは分からないので鎖の終わりまで読む
+		size_t csize = (size_t)v.bps * v.spc;
+		size_t total = 0;
+		uint32_t n = 0;
+		for(uint32_t c=cluster; c>=2 && c<v.clusters + 2 && n<v.clusters; c=nextCluster(v, c), n++) {
+			if(total + csize>4 * 1024 * 1024) break;
+			segs.push_back({v.dataOff + (uint64_t)(c - 2) * csize, csize});
+			total += csize;
+		}
+	}
+
+	std::set<std::wstring> used;
+	bool end = false;
+	std::vector<uint8_t> buf;
+	for(const auto &seg : segs) {
+		buf.resize(seg.second);
+		if(!src->read(seg.first, buf.data(), buf.size())) return false;
+		for(size_t o=0; o + 32<=buf.size(); o+=32) {
+			uint64_t off = seg.first + o;
+			if(allSlots) allSlots->push_back(off);
+			if(buf[o]==0x00) end = true;
+			if(end || buf[o]==0xe5) {
+				if(freeSlots) freeSlots->push_back(off);
+				continue;
+			}
+			Slot s;
+			s.off = off;
+			memcpy(s.raw, &buf[o], 32);
+			uint8_t d[32];
+			memcpy(d, s.raw, 32);
+			if(d[0]==0x05) d[0] = 0xe5;
+			if(d[11] & 0x08) continue;		//ボリュームラベル
+
+			//主部は 8 バイト + 0x0C からの 10 バイト
+			std::string base = field(d, 8);
+			std::string ext  = field(d + 8, 3);
+			if(d[12]) {
+				base.assign((const char*)d, 8);
+				base += field(d + 12, 10);
+			}
+			if(base=="." || base=="..") continue;
+			if(items.size()>=MAX_ENTRIES) return true;
+			s.name = make_name(base, ext, used);
+			items.push_back(s);
+		}
+	}
+	return true;
+}
+
+//---------------------------------------------------------------------------
+void Image::walk(int vi, uint32_t cluster, const std::wstring &path, int depth,
 				 std::set<uint32_t> &visited, std::vector<Entry> &out)
 {
 	const Volume &v = vols[vi];
-	std::set<std::wstring> used;
+	std::vector<Slot> items;
+	scanDir(v, cluster, items);
 
-	for(size_t o=0; o + 32<=dir.size() && out.size()<MAX_ENTRIES; o+=32) {
-		uint8_t d[32];
-		memcpy(d, &dir[o], 32);
-		if(d[0]==0x00) break;
-		if(d[0]==0xe5) continue;
-		if(d[0]==0x05) d[0] = 0xe5;
-		uint8_t attr = d[11];
-		if(attr & 0x08) continue;		//ボリュームラベル
-
-		//主部は 8 バイト + 0x0C からの 10 バイト
-		std::string base = field(d, 8);
-		std::string ext  = field(d + 8, 3);
-		if(d[12]) {
-			base.assign((const char*)d, 8);
-			base += field(d + 12, 10);
-		}
-		if(base=="." || base=="..") continue;
-
+	for(const Slot &s : items) {
+		if(out.size()>=MAX_ENTRIES) break;
+		const uint8_t *d = s.raw;
 		Entry e;
 		e.path    = path;
-		e.name    = make_name(base, ext, used);
-		e.attr    = attr;
+		e.name    = s.name;
+		e.attr    = d[11];
 		e.time    = le16(d + 0x16);
 		e.date    = le16(d + 0x18);
 		e.cluster = le16(d + 0x1a);
 		e.size    = le32(d + 0x1c);
 		e.volume  = vi;
 
-		if(attr & 0x10) {
+		if(e.attr & 0x10) {
 			std::wstring sub = path + e.name + L"\\";
 			if(sub.size()>MAX_NAME) continue;
 			e.path = sub;
 			e.name.clear();
 			e.size = 0;
 			out.push_back(e);
-			if(depth<MAX_DEPTH && e.cluster>=2 && visited.insert(e.cluster).second) {
-				std::vector<uint8_t> body;
-				//長さは分からないので鎖の終わりまで読む
-				size_t csize = (size_t)v.bps * v.spc;
-				uint32_t n = 0;
-				for(uint32_t c=e.cluster; c>=2 && c<v.clusters + 2 && n<v.clusters; c=nextCluster(v, c), n++) {
-					if(body.size() + csize>4 * 1024 * 1024) break;
-					size_t top = body.size();
-					body.resize(top + csize);
-					if(!src->read(v.dataOff + (uint64_t)(c - 2) * csize, &body[top], csize)) {
-						body.resize(top);
-						break;
-					}
-				}
-				walk(vi, body, sub, depth + 1, visited, out);
-			}
+			if(depth<MAX_DEPTH && e.cluster>=2 && visited.insert(e.cluster).second)
+				walk(vi, e.cluster, sub, depth + 1, visited, out);
 		}
 		else {
 			if(e.name.size()>MAX_NAME) continue;
@@ -442,10 +608,8 @@ void Image::list(std::vector<Entry> &out)
 			e.volume = vi;
 			out.push_back(e);
 		}
-		std::vector<uint8_t> root((size_t)v.rootEntries * 32);
-		if(!src->read(v.rootOff, root.data(), root.size())) continue;
 		std::set<uint32_t> visited;
-		walk(vi, root, path, 0, visited, out);
+		walk(vi, 0, path, 0, visited, out);
 	}
 }
 

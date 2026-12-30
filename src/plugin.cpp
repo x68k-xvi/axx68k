@@ -156,12 +156,123 @@ int read_entry(const wchar_t *src, size_t pos, std::vector<uint8_t> &data, std::
 
 const wchar_t *INFO[] = {
 	L"00AM",
-	L"X68000 disk image plug-in 0.1",
+	L"X68000 disk image plug-in 0.2",
 	L"*.xdf;*.hdf;*.hds;*.dim;*.d88",
 	L"X68000 ディスクイメージ"
 };
 
+
+//---------------------------------------------------------------------------
+//sph と同じ場所の axx68k.ini で [UserSetting] LongNames=1 とすると、
+//主部の先頭 8 文字が同じ名前も追加する (TwentyOne.x 環境向け)
+bool use_long_names()
+{
+	HMODULE h = NULL;
+	wchar_t path[MAX_PATH];
+	if(!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			(LPCWSTR)&g_cache, &h)) return false;
+	DWORD n = ::GetModuleFileNameW(h, path, MAX_PATH);
+	if(n==0 || n>=MAX_PATH) return false;
+	std::wstring ini = path;
+	size_t dot = ini.find_last_of(L'.');
+	if(dot==std::wstring::npos) return false;
+	ini.replace(dot, std::wstring::npos, L".ini");
+	return ::GetPrivateProfileIntW(L"UserSetting", L"LongNames", 0, ini.c_str())!=0;
+}
+
 } // namespace
+
+//---------------------------------------------------------------------------
+//書き込み (Susie の仕様にはない独自の export)
+//  ArcWriteOpenW で開き、操作をまとめて行って ArcWriteCloseW で確定する。
+//  戻り値は x68k::Result の値 (0 が成功)。path は書庫内の "dir\name" の形
+//---------------------------------------------------------------------------
+namespace {
+int to_code(x68k::Result r) { return (int)r; }
+const int CODE_OTHER = (int)x68k::Result::IoError;
+}
+
+SPI_EXPORT int __stdcall ArcWriteOpenW(LPCWSTR arc, void **handle)
+{
+	if(!arc || !handle) return CODE_OTHER;
+	*handle = NULL;
+	try {
+		std::unique_ptr<x68k::Image> img(new x68k::Image());
+		//直前に読んでいたプロセスが閉じるまで少し待つ
+		x68k::Result r = x68k::Result::IoError;
+		for(int i=0; i<5; i++) {
+			r = img->openForWrite(arc);
+			if(r!=x68k::Result::IoError) break;
+			::Sleep(200);
+		}
+		if(r!=x68k::Result::Ok) return to_code(r);
+		img->allowLongNames(use_long_names());
+		*handle = img.release();
+		return 0;
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+SPI_EXPORT int __stdcall ArcWriteAddW(void *handle, LPCWSTR path, LPCWSTR hostFile, int overwrite)
+{
+	if(!handle || !path || !hostFile) return CODE_OTHER;
+	try {
+		return to_code(((x68k::Image*)handle)->addHostFile(path, hostFile, overwrite!=0));
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+SPI_EXPORT int __stdcall ArcWriteMkDirW(void *handle, LPCWSTR path, LPCWSTR hostDir)
+{
+	if(!handle || !path) return CODE_OTHER;
+	try {
+		return to_code(((x68k::Image*)handle)->makeHostDir(path, hostDir));
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+//ディレクトリは中身ごと削除する
+SPI_EXPORT int __stdcall ArcWriteDeleteW(void *handle, LPCWSTR path)
+{
+	if(!handle || !path) return CODE_OTHER;
+	try {
+		return to_code(((x68k::Image*)handle)->remove(path, true));
+	}
+	catch(...) {
+		return CODE_OTHER;
+	}
+}
+//---------------------------------------------------------------------------
+//commit が 0 なら、メモリ上で編集している分は捨てる
+SPI_EXPORT int __stdcall ArcWriteCloseW(void *handle, int commit)
+{
+	if(!handle) return CODE_OTHER;
+	int res = 0;
+	try {
+		std::unique_ptr<x68k::Image> img((x68k::Image*)handle);
+		if(commit) res = to_code(img->commit());
+	}
+	catch(...) {
+		res = CODE_OTHER;
+	}
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_cache.ok = false;		//一覧を読み直す
+	return res;
+}
+//---------------------------------------------------------------------------
+SPI_EXPORT int __stdcall ArcWriteErrorTextW(int code, LPWSTR buf, int buflen)
+{
+	if(!buf || buflen<=0) return 0;
+	wcsncpy(buf, x68k::resultText((x68k::Result)code), buflen - 1);
+	buf[buflen - 1] = L'\0';
+	return (int)wcslen(buf);
+}
 
 //---------------------------------------------------------------------------
 SPI_EXPORT int __stdcall GetPluginInfoW(int infono, LPWSTR buf, int buflen)
