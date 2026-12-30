@@ -54,7 +54,7 @@ imgtool ls | check | get
 `TwentyOne.x` を使う環境では、次のどちらかで追加できる。
 
 - `imgtool` に `-21` を付ける。
-- 設定ダイアログの「TwentyOne.x 対応」を有効にする。
+- Susie プラグインの設定から開いたダイアログで「TwentyOne.x 対応」を有効にする。
 - `axx68k.sph` と同じフォルダの `axx68k.ini` に指定する。
 
 ```ini
@@ -83,7 +83,7 @@ rundll32.exe "<フォルダ>\axx68k.sph",CreateImage [作成先のフォルダ]
 
 作成先を省略すると、カレントディレクトリになる。NyanFi では、外部ツールの実行ファイルに `C:\Windows\System32\rundll32.exe`、パラメータに `"<フォルダ>\axx68k.sph",CreateImage $P` を指定すると、カレントパスに作成できる。
 
-ダイアログでは、TwentyOne.x 対応 (下の `LongNames`) も指定できる。設定は `axx68k.ini` に保存する。
+Susie プラグインの設定から開いた場合は、TwentyOne.x 対応 (下の `LongNames`) も指定できる。`rundll32` から開いた場合は、この項目を表示しない。設定は `axx68k.ini` に保存する。
 
 コマンドラインでは `imgtool new <イメージ> [-sys <起動ディスク>] [-all]`。
 

@@ -18,9 +18,11 @@ enum {
 };
 
 const wchar_t *SECTION = L"UserSetting";
+const int LONGNAMES_ROW = 16;	//TwentyOne.x の行の高さ (ダイアログ単位)
 
 struct Param {
 	std::wstring folder;	//保存ダイアログの初期フォルダ
+	bool create_only = false;	//rundll32 から開いた場合は、TwentyOne.x の指定を出さない
 };
 
 //---------------------------------------------------------------------------
@@ -71,8 +73,10 @@ bool save_settings(HWND dlg)
 	auto put = [&](const wchar_t *key, const wchar_t *val) {
 		return ::WritePrivateProfileStringW(SECTION, key, val, ini.c_str())!=0;
 	};
-	bool ok = put(L"LongNames", checked(dlg, ID_LONGNAMES)? L"1" : L"0");
-	ok = put(L"SystemDisk", item_text(dlg, ID_SOURCE).c_str()) && ok;
+	bool ok = put(L"SystemDisk", item_text(dlg, ID_SOURCE).c_str());
+	//項目を出していないときは、今の指定を残す
+	if(::GetDlgItem(dlg, ID_LONGNAMES))
+		ok = put(L"LongNames", checked(dlg, ID_LONGNAMES)? L"1" : L"0") && ok;
 	ok = put(L"Format", fmt) && ok;
 	ok = put(L"CopySystem", checked(dlg, ID_SYSTEM)? L"1" : L"0") && ok;
 	ok = put(L"CopyAll", checked(dlg, ID_ALL)? L"1" : L"0") && ok;
@@ -87,12 +91,14 @@ void update_enabled(HWND dlg)
 }
 
 //---------------------------------------------------------------------------
-void init(HWND dlg)
+void init(HWND dlg, const Param &prm)
 {
+	//TwentyOne.x の指定を出さない場合は、その行の分だけ上に詰める
+	int top = prm.create_only? LONGNAMES_ROW : 0;
 	HFONT font = (HFONT)::SendMessageW(dlg, WM_GETFONT, 0, 0);
 	auto add = [&](const wchar_t *cls, const wchar_t *text, DWORD style, DWORD ex,
 				   int x, int y, int w, int h, int id) {
-		RECT r = { x, y, x + w, y + h };
+		RECT r = { x, y - top, x + w, y - top + h };
 		::MapDialogRect(dlg, &r);
 		HWND c = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style,
 					r.left, r.top, r.right - r.left, r.bottom - r.top, dlg, (HMENU)(INT_PTR)id, self_module(), NULL);
@@ -100,8 +106,9 @@ void init(HWND dlg)
 		return c;
 	};
 
-	add(L"BUTTON", L"&TwentyOne.x 対応 (先頭 8 文字が同じ名前も書き込む)", BS_AUTOCHECKBOX | WS_TABSTOP, 0,
-		8, 8, 244, 10, ID_LONGNAMES);
+	if(!prm.create_only)
+		add(L"BUTTON", L"&TwentyOne.x 対応 (先頭 8 文字が同じ名前も書き込む)", BS_AUTOCHECKBOX | WS_TABSTOP, 0,
+			8, 8, 244, 10, ID_LONGNAMES);
 	add(L"BUTTON", L"ディスクイメージの新規作成", BS_GROUPBOX, 0, 6, 24, 248, 100, -1);
 	add(L"STATIC", L"システムの取得元 (起動できるディスク)", 0, 0, 14, 36, 230, 9, -1);
 	add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 47, 190, 13, ID_SOURCE);
@@ -110,8 +117,8 @@ void init(HWND dlg)
 	add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, 38, 66, 60, 60, ID_FORMAT);
 	add(L"BUTTON", L"システムをコピーする(&S)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 14, 84, 120, 10, ID_SYSTEM);
 	add(L"BUTTON", L"最小限 (HUMAN.SYS、COMMAND.X)", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0,
-		22, 97, 156, 10, ID_MINIMUM);
-	add(L"BUTTON", L"すべてのファイル", BS_AUTORADIOBUTTON, 0, 180, 97, 72, 10, ID_ALL);
+		18, 97, 142, 10, ID_MINIMUM);
+	add(L"BUTTON", L"すべてのファイル", BS_AUTORADIOBUTTON, 0, 161, 97, 92, 10, ID_ALL);
 	add(L"BUTTON", L"作成(&C)...", BS_PUSHBUTTON | WS_GROUP | WS_TABSTOP, 0, 198, 106, 50, 14, ID_CREATE);
 	add(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 150, 130, 50, 14, IDOK);
 	add(L"BUTTON", L"キャンセル", BS_PUSHBUTTON | WS_TABSTOP, 0, 204, 130, 50, 14, IDCANCEL);
@@ -245,7 +252,7 @@ INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 	switch(msg) {
 	case WM_INITDIALOG:
 		::SetWindowLongPtrW(dlg, DWLP_USER, lp);
-		init(dlg);
+		init(dlg, *(const Param*)lp);
 		return TRUE;
 	case WM_COMMAND:
 		switch(LOWORD(wp)) {
@@ -286,7 +293,7 @@ void show_dialog(HWND owner, Param &prm)
 	} d = {};
 	d.t.style = DS_MODALFRAME | DS_SETFONT | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
 	d.t.cx = 260;
-	d.t.cy = 150;
+	d.t.cy = (short)(prm.create_only? 150 - LONGNAMES_ROW : 150);
 	wcscpy(d.title, L"axx68k の設定");
 	d.point = 9;
 	wcscpy(d.face, L"MS Shell Dlg");
@@ -315,6 +322,7 @@ extern "C" __declspec(dllexport) int __stdcall ConfigurationDlg(HWND parent, int
 extern "C" __declspec(dllexport) void CALLBACK CreateImageW(HWND, HINSTANCE, LPWSTR cmdline, int)
 {
 	Param prm;
+	prm.create_only = true;
 	if(cmdline) prm.folder = cmdline;
 	while(!prm.folder.empty() && (prm.folder.front()==L'"' || prm.folder.front()==L' ')) prm.folder.erase(0, 1);
 	while(!prm.folder.empty() && (prm.folder.back()==L'"' || prm.folder.back()==L' ')) prm.folder.pop_back();
