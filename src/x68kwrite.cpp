@@ -45,6 +45,7 @@ const wchar_t *resultText(Result r)
 	case Result::Protected:		return L"ディスクが書き込み禁止になっています";
 	case Result::SameShortName:	return L"先頭 8 文字と拡張子が同じ名前があります (TwentyOne.x 環境なら -21)";
 	case Result::NotSystem:		return L"起動できる 2HD のシステムディスクではありません";
+	case Result::NoHddBoot:		return L"起動ディスクの BIN\\FORMAT.X から HDD の起動コードを取り出せません (対応は Human68k 3.02)";
 	}
 	return L"";
 }
@@ -690,8 +691,10 @@ Result Image::copySystem(Image &from, bool allFiles)
 {
 	if(!writable || vols.size()!=1 || from.vols.size()!=1) return Result::NotSystem;
 	const Volume &v = vols[0], &fv = from.vols[0];
-	if(v.bps!=fv.bps || v.spc!=fv.spc || v.clusters!=fv.clusters || v.rootEntries!=fv.rootEntries
-		|| v.base!=0 || fv.base!=0) return Result::NotSystem;
+	//2HD 同士は構成が同じであること。HDD (パーティション) には、ファイルだけを複製する
+	bool hdd = (v.base!=0);
+	if(fv.base!=0 || (!hdd && (v.bps!=fv.bps || v.spc!=fv.spc || v.clusters!=fv.clusters
+		|| v.rootEntries!=fv.rootEntries))) return Result::NotSystem;
 
 	std::vector<uint8_t> boot(v.bps);
 	if(!from.src->read(0, boot.data(), boot.size()) || boot[0]!=0x60) return Result::NotSystem;
@@ -716,7 +719,8 @@ Result Image::copySystem(Image &from, bool allFiles)
 		Result r = copySlot(from, *s, 0, 0);
 		if(r!=Result::Ok) return r;
 	}
-	if(!src->write(0, boot.data(), boot.size())) return Result::IoError;
+	//HDD の起動コードは、作成時に書いてある
+	if(!hdd && !src->write(0, boot.data(), boot.size())) return Result::IoError;
 	dirty = true;
 	return Result::Ok;
 }

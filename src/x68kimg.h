@@ -108,7 +108,7 @@ struct CheckResult {
 //---------------------------------------------------------------------------
 enum class Result {
 	Ok, NotFound, Exists, NoSpace, DirFull, BadName, ReadOnly, NotDir, IsDir, NotEmpty,
-	Broken, IoError, Unsupported, SameShortName, Protected, NotSystem
+	Broken, IoError, Unsupported, SameShortName, Protected, NotSystem, NoHddBoot
 };
 const wchar_t *resultText(Result r);
 
@@ -189,10 +189,12 @@ private:
 				   std::vector<uint32_t> &clusters);
 };
 
-//2HD の XDF / DIM / D88 を作る (形式は拡張子)。同じ名前があれば Exists。
+//2HD の XDF / DIM / D88、または SASI の HDF を作る (形式は拡張子)。同じ名前があれば Exists。
 //systemDisk を指定すると、起動コードと HUMAN.SYS、COMMAND.X を複製する。
-//allFiles なら起動ディスクの全ファイルを複製する
-Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles);
+//allFiles なら起動ディスクの全ファイルを複製する。hdfMB は HDF の容量 (10 / 20 / 40)。
+//HDF の起動コードは、起動ディスクの BIN\FORMAT.X から取り出す
+Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles,
+				   int hdfMB = 20);
 
 //Shift_JIS の名前を作る。使えない名前は false
 bool encodeName(const std::wstring &name, uint8_t (&entry)[32]);

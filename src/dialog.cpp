@@ -18,6 +18,18 @@ enum {
 };
 
 const wchar_t *SECTION = L"UserSetting";
+//作成できる形式。並びは ini の Format の値なので、追加は末尾にする
+struct Format { const wchar_t *label, *ext, *spec, *type; int mb; };
+const Format FORMATS[] = {
+	{ L"XDF",      L"xdf", L"*.xdf", L"XDF イメージ", 0 },
+	{ L"DIM",      L"dim", L"*.dim", L"DIM イメージ", 0 },
+	{ L"D88",      L"d88", L"*.d88", L"D88 イメージ", 0 },
+	{ L"HDF 10MB", L"hdf", L"*.hdf", L"HDF イメージ", 10 },
+	{ L"HDF 20MB", L"hdf", L"*.hdf", L"HDF イメージ", 20 },
+	{ L"HDF 40MB", L"hdf", L"*.hdf", L"HDF イメージ", 40 },
+};
+const int FORMAT_COUNT = sizeof(FORMATS) / sizeof(FORMATS[0]);
+
 const int LONGNAMES_ROW = 16;	//TwentyOne.x の行の高さ (ダイアログ単位)
 
 struct Param {
@@ -114,7 +126,7 @@ void init(HWND dlg, const Param &prm)
 	add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 47, 190, 13, ID_SOURCE);
 	add(L"BUTTON", L"参照(&B)...", BS_PUSHBUTTON | WS_TABSTOP, 0, 208, 46, 40, 14, ID_BROWSE);
 	add(L"STATIC", L"形式", 0, 0, 14, 68, 20, 9, -1);
-	add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, 38, 66, 60, 60, ID_FORMAT);
+	add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, 38, 66, 60, 90, ID_FORMAT);
 	add(L"BUTTON", L"システムをコピーする(&S)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 14, 84, 120, 10, ID_SYSTEM);
 	add(L"BUTTON", L"最小限 (HUMAN.SYS、COMMAND.X)", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0,
 		18, 97, 142, 10, ID_MINIMUM);
@@ -123,15 +135,15 @@ void init(HWND dlg, const Param &prm)
 	add(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 150, 130, 50, 14, IDOK);
 	add(L"BUTTON", L"キャンセル", BS_PUSHBUTTON | WS_TABSTOP, 0, 204, 130, 50, 14, IDCANCEL);
 
-	for(const wchar_t *s : { L"XDF", L"DIM", L"D88" })
-		::SendDlgItemMessageW(dlg, ID_FORMAT, CB_ADDSTRING, 0, (LPARAM)s);
+	for(const Format &f : FORMATS)
+		::SendDlgItemMessageW(dlg, ID_FORMAT, CB_ADDSTRING, 0, (LPARAM)f.label);
 
 	std::wstring ini = ini_name();
 	wchar_t path[MAX_PATH] = L"";
 	::GetPrivateProfileStringW(SECTION, L"SystemDisk", L"", path, MAX_PATH, ini.c_str());
 	::SetDlgItemTextW(dlg, ID_SOURCE, path);
 	int fmt = (int)::GetPrivateProfileIntW(SECTION, L"Format", 0, ini.c_str());
-	::SendDlgItemMessageW(dlg, ID_FORMAT, CB_SETCURSEL, (fmt>=0 && fmt<3)? fmt : 0, 0);
+	::SendDlgItemMessageW(dlg, ID_FORMAT, CB_SETCURSEL, (fmt>=0 && fmt<FORMAT_COUNT)? fmt : 0, 0);
 	::CheckDlgButton(dlg, ID_LONGNAMES,
 		::GetPrivateProfileIntW(SECTION, L"LongNames", 0, ini.c_str())? BST_CHECKED : BST_UNCHECKED);
 	::CheckDlgButton(dlg, ID_SYSTEM,
@@ -160,17 +172,15 @@ void browse(HWND dlg)
 //(GetSaveFileName の初期フォルダ指定は、無視される場合がある)
 bool choose_save_name(HWND owner, const std::wstring &folder, int fmt, std::wstring &name)
 {
-	static const wchar_t *exts[]  = { L"xdf", L"dim", L"d88" };
-	static const wchar_t *specs[] = { L"*.xdf", L"*.dim", L"*.d88" };
-	static const wchar_t *types[] = { L"XDF イメージ", L"DIM イメージ", L"D88 イメージ" };
+	const Format &f = FORMATS[fmt];
 
 	HRESULT init = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	IFileSaveDialog *dlg = NULL;
 	bool ok = false;
 	if(SUCCEEDED(::CoCreateInstance(CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
-		COMDLG_FILTERSPEC filter = { types[fmt], specs[fmt] };
+		COMDLG_FILTERSPEC filter = { f.type, f.spec };
 		dlg->SetFileTypes(1, &filter);
-		dlg->SetDefaultExtension(exts[fmt]);
+		dlg->SetDefaultExtension(f.ext);
 		dlg->SetTitle(L"作成するイメージ");
 		//上書きはしないので、上書きの確認は出さない
 		DWORD opt = 0;
@@ -186,7 +196,7 @@ bool choose_save_name(HWND owner, const std::wstring &folder, int fmt, std::wstr
 		std::wstring base = folder.empty()? std::wstring() : folder;
 		if(!base.empty() && base.back()!=L'\\') base += L'\\';
 		for(int i = 1; i<100; i++) {
-			std::wstring s = L"newdisk" + ((i>1)? std::to_wstring(i) : std::wstring()) + L"." + exts[fmt];
+			std::wstring s = L"newdisk" + ((i>1)? std::to_wstring(i) : std::wstring()) + L"." + f.ext;
 			if(!base.empty() && ::GetFileAttributesW((base + s).c_str())!=INVALID_FILE_ATTRIBUTES) continue;
 			dlg->SetFileName(s.c_str());
 			break;
@@ -212,7 +222,7 @@ bool choose_save_name(HWND owner, const std::wstring &folder, int fmt, std::wstr
 void create(HWND dlg, const Param &prm)
 {
 	int fmt = (int)::SendDlgItemMessageW(dlg, ID_FORMAT, CB_GETCURSEL, 0, 0);
-	if(fmt<0 || fmt>2) return;
+	if(fmt<0 || fmt>=FORMAT_COUNT) return;
 
 	std::wstring source;
 	if(checked(dlg, ID_SYSTEM)) {
@@ -227,14 +237,14 @@ void create(HWND dlg, const Param &prm)
 	if(!choose_save_name(dlg, prm.folder, fmt, name)) return;
 
 	//拡張子は選んだ形式にそろえる
-	static const wchar_t *exts[] = { L"xdf", L"dim", L"d88" };
+	const Format &f = FORMATS[fmt];
 	size_t dot = name.find_last_of(L".\\");
-	if(dot==std::wstring::npos || name[dot]!=L'.' || _wcsicmp(name.c_str() + dot + 1, exts[fmt])!=0)
-		name += std::wstring(L".") + exts[fmt];
+	if(dot==std::wstring::npos || name[dot]!=L'.' || _wcsicmp(name.c_str() + dot + 1, f.ext)!=0)
+		name += std::wstring(L".") + f.ext;
 
 	x68k::Result r;
 	try {
-		r = x68k::createImage(name.c_str(), source.empty()? nullptr : source.c_str(), checked(dlg, ID_ALL));
+		r = x68k::createImage(name.c_str(), source.empty()? nullptr : source.c_str(), checked(dlg, ID_ALL), f.mb);
 	}
 	catch(...) {
 		r = x68k::Result::IoError;
