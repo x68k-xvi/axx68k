@@ -19,7 +19,7 @@ using x68k::Result;
 //---------------------------------------------------------------------------
 static int usage()
 {
-	wprintf(L"imgtool new   <イメージ> [-sys <起動ディスク>] [-all] [-mb 10|20|40]  (XDF / DIM / D88 / HDF)\n"
+	wprintf(L"imgtool new   <イメージ> [-sys <起動ディスク>] [-all] [-nofiles] [-mb 容量]  (XDF / DIM / D88 / HDF / HDS)\n"
 			L"imgtool ls    <イメージ>\n"
 			L"imgtool check <イメージ>\n"
 			L"imgtool get   <イメージ> <イメージ内のファイル> <出力ファイル>\n"
@@ -90,14 +90,18 @@ int wmain(int argc, wchar_t **argv)
 	if(cmd==L"new") {
 		const wchar_t *sys = nullptr;
 		bool all = false;
-		int mb = 20;		//HDF の容量
+		int mb = 0;			//HDD の容量
+		bool files = true;	//false は、起動コードだけ書く (HDS)
 		for(int i=3; i<argc; i++) {
 			if(wcscmp(argv[i], L"-sys")==0 && i + 1<argc) sys = argv[++i];
 			else if(wcscmp(argv[i], L"-all")==0) all = true;
 			else if(wcscmp(argv[i], L"-mb")==0 && i + 1<argc) mb = _wtoi(argv[++i]);
+			else if(wcscmp(argv[i], L"-nofiles")==0) files = false;
 			else return usage();
 		}
-		Result r = x68k::createImage(image, sys, all, mb);
+		if(mb==0)
+			mb = (wcslen(image)>4 && _wcsicmp(image + wcslen(image) - 4, L".hds")==0)? 100 : 20;
+		Result r = x68k::createImage(image, sys, all, mb, files);
 		if(r!=Result::Ok) return fail(image, r);
 		wprintf(L"作成しました: %ls\n", image);
 		return 0;

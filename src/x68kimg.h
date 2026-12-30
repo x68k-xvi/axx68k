@@ -189,12 +189,13 @@ private:
 				   std::vector<uint32_t> &clusters);
 };
 
-//2HD の XDF / DIM / D88、または SASI の HDF を作る (形式は拡張子)。同じ名前があれば Exists。
+//2HD の XDF / DIM / D88、SASI の HDF、SCSI の HDS を作る (形式は拡張子)。同じ名前があれば Exists。
 //systemDisk を指定すると、起動コードと HUMAN.SYS、COMMAND.X を複製する。
-//allFiles なら起動ディスクの全ファイルを複製する。hdfMB は HDF の容量 (10 / 20 / 40)。
-//HDF の起動コードは、起動ディスクの BIN\FORMAT.X から取り出す
+//allFiles なら起動ディスクの全ファイルを複製する。hddMB は HDF (10 / 20 / 40) と HDS (40 / 100 / 200 / 500 / 1024 / 2048) の容量。
+//HDD の起動コードは、起動ディスクの BIN\FORMAT.X から取り出す。
+//copyFiles が false の場合、HDS は起動コードとドライバだけを書き、ファイルは複製しない
 Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles,
-				   int hdfMB = 20);
+				   int hddMB = 20, bool copyFiles = true);
 
 //Shift_JIS の名前を作る。使えない名前は false
 bool encodeName(const std::wstring &name, uint8_t (&entry)[32]);

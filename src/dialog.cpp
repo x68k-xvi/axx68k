@@ -27,6 +27,12 @@ const Format FORMATS[] = {
 	{ L"HDF 10MB", L"hdf", L"*.hdf", L"HDF イメージ", 10 },
 	{ L"HDF 20MB", L"hdf", L"*.hdf", L"HDF イメージ", 20 },
 	{ L"HDF 40MB", L"hdf", L"*.hdf", L"HDF イメージ", 40 },
+	{ L"HDS 40MB", L"hds", L"*.hds", L"HDS イメージ", 40 },
+	{ L"HDS 100MB", L"hds", L"*.hds", L"HDS イメージ", 100 },
+	{ L"HDS 200MB", L"hds", L"*.hds", L"HDS イメージ", 200 },
+	{ L"HDS 500MB", L"hds", L"*.hds", L"HDS イメージ", 500 },
+	{ L"HDS 1GB", L"hds", L"*.hds", L"HDS イメージ", 1024 },
+	{ L"HDS 2GB", L"hds", L"*.hds", L"HDS イメージ", 2048 },
 };
 const int FORMAT_COUNT = sizeof(FORMATS) / sizeof(FORMATS[0]);
 
@@ -126,7 +132,7 @@ void init(HWND dlg, const Param &prm)
 	add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 47, 190, 13, ID_SOURCE);
 	add(L"BUTTON", L"参照(&B)...", BS_PUSHBUTTON | WS_TABSTOP, 0, 208, 46, 40, 14, ID_BROWSE);
 	add(L"STATIC", L"形式", 0, 0, 14, 68, 20, 9, -1);
-	add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, 38, 66, 60, 90, ID_FORMAT);
+	add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, 38, 66, 60, 130, ID_FORMAT);
 	add(L"BUTTON", L"システムをコピーする(&S)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 14, 84, 120, 10, ID_SYSTEM);
 	add(L"BUTTON", L"最小限 (HUMAN.SYS、COMMAND.X)", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0,
 		18, 97, 142, 10, ID_MINIMUM);
@@ -224,10 +230,14 @@ void create(HWND dlg, const Param &prm)
 	int fmt = (int)::SendDlgItemMessageW(dlg, ID_FORMAT, CB_GETCURSEL, 0, 0);
 	if(fmt<0 || fmt>=FORMAT_COUNT) return;
 
+	const Format &f = FORMATS[fmt];
+
+	//HDS は、システムをコピーしない場合でも、取得元があれば起動コードとドライバを書く
 	std::wstring source;
-	if(checked(dlg, ID_SYSTEM)) {
+	bool copy = checked(dlg, ID_SYSTEM);
+	if(copy || wcscmp(f.ext, L"hds")==0) {
 		source = item_text(dlg, ID_SOURCE);
-		if(source.empty()) {
+		if(copy && source.empty()) {
 			::MessageBoxW(dlg, L"システムの取得元を指定してください。", L"axx68k", MB_ICONWARNING);
 			return;
 		}
@@ -237,14 +247,13 @@ void create(HWND dlg, const Param &prm)
 	if(!choose_save_name(dlg, prm.folder, fmt, name)) return;
 
 	//拡張子は選んだ形式にそろえる
-	const Format &f = FORMATS[fmt];
 	size_t dot = name.find_last_of(L".\\");
 	if(dot==std::wstring::npos || name[dot]!=L'.' || _wcsicmp(name.c_str() + dot + 1, f.ext)!=0)
 		name += std::wstring(L".") + f.ext;
 
 	x68k::Result r;
 	try {
-		r = x68k::createImage(name.c_str(), source.empty()? nullptr : source.c_str(), checked(dlg, ID_ALL), f.mb);
+		r = x68k::createImage(name.c_str(), source.empty()? nullptr : source.c_str(), checked(dlg, ID_ALL), f.mb, copy);
 	}
 	catch(...) {
 		r = x68k::Result::IoError;

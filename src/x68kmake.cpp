@@ -1,7 +1,7 @@
 ﻿//----------------------------------------------------------------------//
 // Copyright (C) 2026 x68k-xvi
 // SPDX-License-Identifier: GPL-3.0-or-later
-// X68000 のディスクイメージ (XDF / DIM / D88 / HDF) の新規作成
+// X68000 のディスクイメージ (XDF / DIM / D88 / HDF / HDS) の新規作成
 //
 // 空のディスクの起動コードは独自のもの (メッセージを表示して止まる)。
 // システムを入れる場合は、利用者が指定した起動ディスクから、
@@ -21,6 +21,15 @@ static const uint32_t TOTAL   = SEC * SECS * TRACKS;
 
 static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
+
+//---------------------------------------------------------------------------
+//作成する内容。parts 以外の部分は 0
+struct DiskData {
+	struct Part { uint64_t off; std::vector<uint8_t> data; };
+	std::vector<Part> parts;
+	uint64_t size = 0;
+	void add(uint64_t off, std::vector<uint8_t> &&data) { parts.push_back({ off, std::move(data) }); }
+};
 
 //---------------------------------------------------------------------------
 //空の 2HD (セクタを順に並べたもの)
@@ -201,7 +210,158 @@ static std::vector<uint8_t> blank_hdf(const SasiDisk &d, const HddBoot *boot)
 }
 
 //---------------------------------------------------------------------------
-Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles, int hdfMB)
+//SCSI ハードディスク (1レコードは 1024 バイト、装置のブロックは 512 バイト)
+//  起動コードと SCSI ドライバの配置は FORMAT.X に合わせる
+//---------------------------------------------------------------------------
+static const int      SCSI_SIZES[]     = { 40, 100, 200, 500, 1024, 2048 };
+static const uint32_t SCSI_PART_START  = 32;		//パーティションの先頭 (レコード)
+static const uint32_t SCSI_EXTRA       = 64;		//パーティション以外のレコード数
+static const uint32_t MAX_FAT16        = 0xfff0;
+
+//FORMAT.X の中の起動コード (Human68k 3.02 で確認)
+struct Block { uint32_t size, crc; uint8_t head[4]; };
+static const Block SCSI_IPL   = { 0x3e8,  0x8637be4f, { 0x60, 0x00, 0x00, 0xca } };
+static const Block SCSI_DRV1  = { 0x1c00, 0x598ff84a, { 0xff, 0xff, 0xff, 0xff } };
+static const Block SCSI_DRV2  = { 0x1738, 0x285974ce, { 0x48, 0xe7, 0x08, 0x00 } };
+//BPB (0x12-0x25) を 0 にした値
+static const Block SCSI_PBOOT = { 0x2c6,  0x4a101026, { 0x60, 0x24, 0x53, 0x48 } };
+
+struct ScsiBoot {
+	std::vector<uint8_t> ipl, drv1, drv2, part;
+};
+
+//---------------------------------------------------------------------------
+//f の中から、大きさと内容が一致する部分を探す。[from, to) は比べる前に 0 にする
+static bool find_block(const std::vector<uint8_t> &f, const Block &b, std::vector<uint8_t> &out,
+					   size_t from = 0, size_t to = 0)
+{
+	for(size_t i=0; i + b.size<=f.size(); i++) {
+		if(memcmp(&f[i], b.head, 4)!=0) continue;
+		std::vector<uint8_t> t(f.begin() + i, f.begin() + i + b.size);
+		if(to>from) memset(&t[from], 0, to - from);
+		if(crc32(t.data(), t.size())==b.crc) {
+			out = t;
+			return true;
+		}
+	}
+	return false;
+}
+
+//---------------------------------------------------------------------------
+static bool load_scsi_boot(Image &from, ScsiBoot &boot)
+{
+	std::vector<Entry> list;
+	from.list(list);
+	for(const Entry &e : list) {
+		if(_wcsicmp(e.name.c_str(), L"FORMAT.X")!=0) continue;
+		std::vector<uint8_t> f;
+		if(!from.extract(e, f)) continue;
+		if(find_block(f, SCSI_IPL, boot.ipl) && find_block(f, SCSI_DRV1, boot.drv1)
+			&& find_block(f, SCSI_DRV2, boot.drv2) && find_block(f, SCSI_PBOOT, boot.part, 0x12, 0x26))
+			return true;
+	}
+	return false;
+}
+
+//---------------------------------------------------------------------------
+//空のパーティションを1つ持つ HDS。boot が無ければ起動できないディスクになる
+static void blank_hds(uint32_t mb, const ScsiBoot *boot, DiskData &img)
+{
+	uint32_t sectors = mb * 1024;					//パーティションの大きさ
+	uint32_t records = sectors + SCSI_EXTRA;		//ディスク全体
+	uint32_t spc = 1;
+	while(sectors / spc>MAX_FAT16) spc *= 2;
+	uint32_t spf = (sectors / spc * 2 + SEC - 1) / SEC;
+	while(spf * SEC / 2 < (sectors - 1 - spf * 2 - 16) / spc + 2) spf++;
+
+	img.size = (uint64_t)records * SEC;
+
+	//装置の情報、起動コード、管理情報、ドライバ
+	std::vector<uint8_t> head((size_t)SCSI_PART_START * SEC, 0);
+	uint8_t *h = head.data();
+	memcpy(h, "X68SCSI1", 8);
+	put16be(h + 8, 512);
+	put32be(h + 10, records * 2 - 1);		//最後のブロック
+	put16be(h + 14, 0x100);
+	memcpy(h + 16, "Human68K SCSI-DISK by Keisoku Giken", 35);
+
+	uint8_t *t = h + 0x800;
+	memcpy(t, "X68K", 4);
+	put32be(t + 4,  SCSI_PART_START + sectors);
+	put32be(t + 8,  records - 1);
+	put32be(t + 12, records - 1);
+	memcpy(t + 16, "Human68k", 8);
+	put32be(t + 24, SCSI_PART_START);
+	put32be(t + 28, sectors);
+	memcpy(h + 0x900, t, 16);
+	put32be(h + 0x904, SCSI_PART_START);
+
+	if(boot) {
+		memcpy(h + 0x400,  boot->ipl.data(),  boot->ipl.size());
+		memcpy(h + 0xc00,  boot->drv1.data(), boot->drv1.size());
+		memcpy(h + 0x2820, boot->drv2.data(), boot->drv2.size());
+	}
+	img.add(0, std::move(head));
+
+	//パーティションの先頭 (起動コードと BPB)
+	std::vector<uint8_t> pb(SEC, 0);
+	uint8_t *b = pb.data();
+	if(boot) memcpy(b, boot->part.data(), boot->part.size());
+	else {
+		b[0] = 0x60; b[1] = 0x24;			//bra.s $26
+		memcpy(b + 2, "AXX68K          ", 16);
+		static const uint8_t code[] = { 0x43, 0xfa, 0x00, 0x08, 0x70, 0x21, 0x4e, 0x4f, 0x60, 0xfe };
+		memcpy(b + 0x26, code, sizeof(code));
+		::WideCharToMultiByte(932, 0, L"\r\nシステムディスクではありません\r\n", -1,
+			(char*)b + 0x26 + sizeof(code), 128, NULL, NULL);
+	}
+	put16be(b + 0x12, SEC);
+	b[0x14] = (uint8_t)spc;
+	b[0x15] = 2;				//FAT の数
+	put16be(b + 0x16, 1);		//予約セクタ
+	put16be(b + 0x18, 512);		//ルートの項目数
+	put16be(b + 0x1a, 0);
+	b[0x1c] = 0xf7;				//メディア
+	b[0x1d] = (uint8_t)spf;
+	put32be(b + 0x1e, sectors);
+	put32be(b + 0x22, SCSI_PART_START);
+	uint64_t top = (uint64_t)SCSI_PART_START * SEC;
+	img.add(top, std::move(pb));
+
+	for(uint32_t i=0; i<2; i++) {
+		std::vector<uint8_t> fat = { 0xf7, 0xff, 0xff, 0xff };
+		img.add(top + (uint64_t)SEC * (1 + spf * i), std::move(fat));
+	}
+}
+
+//---------------------------------------------------------------------------
+//ファイルを新しく作って書く。書かない部分は 0 になる
+static Result write_new(const wchar_t *fnam, const DiskData &img)
+{
+	//同じ名前のファイルは上書きしない
+	HANDLE h = ::CreateFileW(fnam, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if(h==INVALID_HANDLE_VALUE)
+		return (::GetLastError()==ERROR_FILE_EXISTS)? Result::Exists : Result::IoError;
+
+	LARGE_INTEGER pos;
+	pos.QuadPart = (LONGLONG)img.size;
+	DWORD err = 0;
+	if(!::SetFilePointerEx(h, pos, NULL, FILE_BEGIN) || !::SetEndOfFile(h)) err = ::GetLastError();
+	for(const DiskData::Part &p : img.parts) {
+		DWORD done = 0;
+		pos.QuadPart = (LONGLONG)p.off;
+		if(!err && (!::SetFilePointerEx(h, pos, NULL, FILE_BEGIN)
+			|| !::WriteFile(h, p.data.data(), (DWORD)p.data.size(), &done, NULL) || done!=p.data.size()))
+			err = ::GetLastError()? ::GetLastError() : ERROR_WRITE_FAULT;
+	}
+	::CloseHandle(h);
+	if(!err) return Result::Ok;
+	::DeleteFileW(fnam);
+	return (err==ERROR_DISK_FULL)? Result::NoSpace : Result::IoError;
+}
+
+//---------------------------------------------------------------------------
+Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles, int hddMB, bool copyFiles)
 {
 	const wchar_t *ext = wcsrchr(fnam, L'.');
 	if(!ext) return Result::Unsupported;
@@ -211,37 +371,45 @@ Result createImage(const wchar_t *fnam, const wchar_t *systemDisk, bool allFiles
 	bool sys = (systemDisk && *systemDisk);
 	if(sys && !from.open(systemDisk)) return Result::NotFound;
 
-	std::vector<uint8_t> data;
+	DiskData img;
 	if(_wcsicmp(ext, L".hdf")==0) {
 		const SasiDisk *disk = nullptr;
 		for(const SasiDisk &d : SASI_DISKS)
-			if(d.mb==hdfMB) disk = &d;
+			if(d.mb==hddMB) disk = &d;
 		if(!disk) return Result::Unsupported;
+		if(sys && !copyFiles) sys = false;
 		HddBoot boot;
 		if(sys && !load_hdd_boot(from, boot)) return Result::NoHddBoot;
-		data = blank_hdf(*disk, sys? &boot : nullptr);
+		img.add(0, blank_hdf(*disk, sys? &boot : nullptr));
+		img.size = img.parts[0].data.size();
+	}
+	else if(_wcsicmp(ext, L".hds")==0) {
+		bool known = false;
+		for(int mb : SCSI_SIZES)
+			if(mb==hddMB) known = true;
+		if(!known) return Result::Unsupported;
+		ScsiBoot boot;
+		if(sys && !load_scsi_boot(from, boot)) return Result::NoHddBoot;
+		blank_hds((uint32_t)hddMB, sys? &boot : nullptr, img);
+		if(!copyFiles) sys = false;
 	}
 	else {
-		data = blank_2hd();
+		std::vector<uint8_t> data = blank_2hd();
 		if(_wcsicmp(ext, L".dim")==0) data = to_dim(data);
 		else if(_wcsicmp(ext, L".d88")==0) data = to_d88(data);
 		else if(_wcsicmp(ext, L".xdf")!=0) return Result::Unsupported;
+		if(!copyFiles) sys = false;
+		img.size = data.size();
+		img.add(0, std::move(data));
 	}
 
-	//同じ名前のファイルは上書きしない
-	HANDLE h = ::CreateFileW(fnam, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-	if(h==INVALID_HANDLE_VALUE)
-		return (::GetLastError()==ERROR_FILE_EXISTS)? Result::Exists : Result::IoError;
-	DWORD done = 0;
-	bool ok = ::WriteFile(h, data.data(), (DWORD)data.size(), &done, NULL) && done==data.size();
-	::CloseHandle(h);
-
-	Result r = ok? Result::Ok : Result::IoError;
-	if(r==Result::Ok && sys) {
-		Image img;
-		r = img.openForWrite(fnam);
-		if(r==Result::Ok) r = img.copySystem(from, allFiles);
-		if(r==Result::Ok) r = img.commit();
+	Result r = write_new(fnam, img);
+	if(r!=Result::Ok) return r;
+	if(sys) {
+		Image dst;
+		r = dst.openForWrite(fnam);
+		if(r==Result::Ok) r = dst.copySystem(from, allFiles);
+		if(r==Result::Ok) r = dst.commit();
 	}
 	if(r!=Result::Ok) ::DeleteFileW(fnam);
 	return r;
