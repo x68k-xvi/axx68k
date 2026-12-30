@@ -20,6 +20,7 @@ X68000 の FDD / HDD イメージの中身を、一覧表示して展開する�
 ## 導入
 
 [Releases](https://github.com/x68k-xvi/axx68k/releases) の zip にある `axx68k.sph` を、Susie 64bit プラグインのフォルダに置いて、ソフトを起動し直す。
+同じ zip の `imgtool.exe` は、コマンドラインのツール。プラグインとは別に、好きな場所に置いて使える。
 
 イメージ内のサブディレクトリを扱うには、[NyanFi 改造版](https://github.com/x68k-xvi/NyanFi_x64s) の patch-16 以降が必要。書き込みには patch-17 以降が必要。NyanFi 改造版以外のソフトでは確認していない。
 
@@ -33,13 +34,7 @@ X68000 の FDD / HDD イメージの中身を、一覧表示して展開する�
 書き込みは Susie の仕様にないので、独自の export (`ArcWrite*W`) を使う。NyanFi 改造版では、書庫内へのコピーと移動、削除、改名、ディレクトリの作成、書庫からの移動ができる。
 ほかの Susie 対応ソフトでは読み取りだけになる。コマンドラインの `imgtool` でも書き込める。
 
-```
-imgtool add   <イメージ> <ファイルかフォルダ> [イメージ内のフォルダ] [-f] [-21]
-imgtool mkdir <イメージ> <フォルダ> [-21]
-imgtool ren   <イメージ> <名前> <新しい名前 (フォルダ付き)> [-21]
-imgtool del   <イメージ> <名前> [-r]
-imgtool ls | check | get
-```
+コマンドは [imgtool](#imgtool-コマンドライン) を参照。
 
 - 書く前にファイルシステムを検査し、クラスタの重複などがある場合は書き込まない。
 - 名前は Shift_JIS で主部 18 バイト、拡張子 3 バイトまで。`.` は 1 つまで。
@@ -51,7 +46,7 @@ imgtool ls | check | get
 ### 先頭 8 文字が同じ名前 (TwentyOne.x)
 
 標準の Human68k は、主部の先頭 8 文字と拡張子しか区別しない。そのため、これが同じになる名前は追加しない。
-`TwentyOne.x` を使う環境では、次のどちらかで追加できる。
+`TwentyOne.x` を使う環境では、次の方法で追加できる。
 
 - `imgtool` に `-21` を付ける。
 - Susie プラグインの設定から開いたダイアログで「TwentyOne.x 対応」を有効にする。
@@ -102,7 +97,49 @@ rundll32.exe "<フォルダ>\axx68k.sph",CreateImage [作成先のフォルダ]
 
 Susie プラグインの設定から開いた場合は、TwentyOne.x 対応 (下の `LongNames`) も指定できる。`rundll32` から開いた場合は、この項目を表示しない。設定は `axx68k.ini` に保存する。
 
-コマンドラインでは `imgtool new <イメージ> [-sys <起動ディスク>] [-all] [-nofiles] [-mb 容量]` (`-nofiles` は HDS の起動コードとドライバだけを書く。容量の単位は MB で、1GB は 1024)。
+コマンドラインでは [imgtool](#imgtool-コマンドライン) の `new`。
+
+## imgtool (コマンドライン)
+
+NyanFi を使わずに、イメージの確認、ファイルの出し入れ、新規作成ができる。インストールは不要で、引数なしで実行すると使い方を表示する。
+
+| コマンド | 内容 |
+|---|---|
+| `imgtool ls <イメージ>` | 一覧 |
+| `imgtool check <イメージ>` | ファイルシステムの検査 |
+| `imgtool get <イメージ> <イメージ内のファイル> <出力ファイル>` | ファイルの取り出し |
+| `imgtool add <イメージ> <ファイルかフォルダ> [イメージ内のフォルダ] [-f] [-21]` | 追加 (`-f` は上書き) |
+| `imgtool mkdir <イメージ> <フォルダ> [-21]` | ディレクトリの作成 |
+| `imgtool ren <イメージ> <名前> <新しい名前 (フォルダ付き)> [-21]` | 改名、移動 |
+| `imgtool del <イメージ> <名前> [-r]` | 削除 (`-r` は中身ごと) |
+| `imgtool new <イメージ> [-sys <起動ディスク>] [-all] [-nofiles] [-mb 容量]` | 新規作成 |
+
+- イメージ内のパスは `dir\name` の形で指定する。
+- `-21` は TwentyOne.x の環境向けで、先頭 8 文字と拡張子が同じ名前も書き込む。`imgtool` は `axx68k.ini` を読まない。
+- `add`、`mkdir`、`ren`、`del` はイメージを直接書き換える。複製を作ってから使うこと。
+
+`new` は、形式をイメージの拡張子 (`xdf`、`dim`、`d88`、`hdf`、`hds`) で決める。
+
+| 指定 | 内容 |
+|---|---|
+| `-sys <起動ディスク>` | 起動コードと `HUMAN.SYS`、`COMMAND.X` をコピーする |
+| `-all` | `-sys` と一緒に指定すると、すべてのファイルをコピーする |
+| `-mb 容量` | HDF (10 - 40、省略時 20)、HDS (10 - 4096、省略時 100) の容量。単位は MB |
+| `-nofiles` | `-sys` と一緒に指定すると、ファイルをコピーしない。HDS は起動コードと SCSI ドライバだけを書く |
+
+`-sys` を指定しない HDS は SCSI ドライバが無いので、`FORMAT.X` で初期化してから使う。
+
+```
+imgtool new data.xdf
+imgtool new boot.hds -sys HUMAN302.XDF -all -mb 500
+imgtool new data.hds -sys HUMAN302.XDF -nofiles -mb 100
+imgtool add data.xdf readme.txt
+imgtool mkdir data.xdf docs
+imgtool ren data.xdf readme.txt docs\readme.txt
+imgtool ls data.xdf
+imgtool get data.xdf docs\readme.txt out.txt
+imgtool del data.xdf docs -r
+```
 
 ## 構成
 
